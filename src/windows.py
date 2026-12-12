@@ -64,3 +64,18 @@ def blocked(rows, gap=WIDTH):
         test = [i for i, w in enumerate(rows) if w.start in block]
         train = [i for i, w in enumerate(rows) if w.stop <= lo - gap or w.start >= hi + gap]
         yield train, test
+
+
+def heldout_recordings(rows):
+    """Hold out each occupied recording once.
+
+    The empty recording is never held out because doing so would leave no empty
+    examples in the training set. Consequently these folds can measure recall
+    on new occupied recordings, but not specificity in a new empty room.
+    """
+    for scene in SCENES:
+        if scene == "empty":
+            continue
+        test = [i for i, w in enumerate(rows) if w.scene == scene]
+        train = [i for i, w in enumerate(rows) if w.scene != scene]
+        yield scene, train, test

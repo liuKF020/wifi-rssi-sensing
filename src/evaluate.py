@@ -9,7 +9,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
-from .windows import ROOT, SCENES, WIDTH, blocked, windows
+from .windows import ROOT, SCENES, WIDTH, blocked, heldout_recordings, windows
 
 SETS = {"all": slice(None), "mean": slice(1), "variation": slice(1, 9),
         "spectrum": slice(9, 12), "without_mean": slice(1, None)}
@@ -34,7 +34,7 @@ def features(w):
 
 
 def run():
-    scores, predictions = [], []
+    scores, predictions, recording_scores = [], [], []
     for protocol in ("random", "disjoint", "blocked"):
         rows = windows(WIDTH) if protocol == "disjoint" else windows()
         X = np.array([features(w) for w in rows])
@@ -60,6 +60,35 @@ def run():
                                        macro_f1=f1_score(y, pred, average="macro"),
                                        **{f"recall_{c}": r for c, r in zip(np.unique(y), recall_score(y, pred, average=None))}))
                     print(task, protocol, model, group, *(round(scores[-1][m], 3) for m in ("accuracy","balanced","macro_f1")))
+
+    # A true five-fold leave-one-recording-out evaluation is impossible: if
+    # the only empty recording is held out, the training set has no negative
+    # class. Report the four occupied holdouts separately so their accuracy is
+    # not mistaken for a full occupancy-classification score.
+    rows = windows()
+    X = np.array([features(w) for w in rows])
+    for task in ("occupancy", "activity"):
+        y = np.array([SCENES[w.scene] if task == "activity" or w.scene == "empty"
+                      else "occupied" for w in rows])
+        for group in ("all", "mean", "without_mean"):
+            combined_truth, combined_pred = [], []
+            for scene, train, test in heldout_recordings(rows):
+                clf = RandomForestClassifier(n_estimators=200, max_depth=8, random_state=42)
+                clf.fit(X[train, SETS[group]], y[train])
+                pred = clf.predict(X[test, SETS[group]])
+                combined_truth.extend(y[test])
+                combined_pred.extend(pred)
+                counts = {f"predicted_{label}": int(np.count_nonzero(pred == label))
+                          for label in ("empty", "occupied", "sit", "walk")}
+                recording_scores.append(dict(task=task, model="RF", features=group,
+                                             held_out=scene, truth=y[test[0]], n=len(test),
+                                             accuracy=accuracy_score(y[test], pred), **counts))
+            recording_scores.append(dict(
+                task=task, model="RF", features=group, held_out="all_occupied",
+                truth="occupied" if task == "occupancy" else "sit/walk",
+                n=len(combined_truth), accuracy=accuracy_score(combined_truth, combined_pred),
+                **{f"predicted_{label}": int(np.count_nonzero(np.array(combined_pred) == label))
+                   for label in ("empty", "occupied", "sit", "walk")}))
     out = ROOT / "results"
     out.mkdir(exist_ok=True)
     for name, records in [("metrics", scores), ("predictions", predictions)]:
@@ -67,6 +96,10 @@ def run():
             writer = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for r in records for k in r)))
             writer.writeheader()
             writer.writerows(records)
+    with (out / "recording_holdout.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(recording_scores[0]))
+        writer.writeheader()
+        writer.writerows(recording_scores)
 
 
 if __name__ == "__main__":

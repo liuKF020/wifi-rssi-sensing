@@ -2,7 +2,7 @@
 
 ## English summary
 
-This undergraduate course project explores indoor occupancy and activity recognition using WiFi signal strength from a phone hotspot and a laptop. Five recordings were collected in one room in May 2026. The repository was organized in December 2026 with revised time windows, buffered validation and feature ablations. Within-recording random forest accuracy was 87.3% for occupancy and 75.4% for activity recognition. Sitting recall was 54.8%, and performance depended strongly on mean signal level. Generalization to new recording sessions and rooms remains untested.
+This undergraduate course project explores indoor occupancy and activity recognition using WiFi signal strength from a phone hotspot and a laptop. Five recordings were collected in one room in May 2026. Within the same recordings, random forest accuracy was 87.3% for occupancy and 75.4% for activity recognition. However, mean RSSI alone retained 98.7% of the occupancy accuracy (86.2% versus 87.3%), while removing the mean reduced balanced accuracy to 50%, exactly the majority baseline. The detector therefore relied mainly on absolute signal level rather than RSSI variation in this dataset. Random overlapping and buffered splits produced identical occupancy predictions, so overlap did not inflate this particular result. In a four-fold occupied-recording holdout check, activity accuracy fell to 33.2%. Because there is only one empty recording, generalization to a new empty room cannot be tested with this dataset.
 
 ## 项目背景与时间线
 
@@ -58,7 +58,19 @@ This undergraduate course project explores indoor occupancy and activity recogni
 
 ![不同验证方法下的宏平均 F1](results/validation.png)
 
-不同方法会改变训练样本，`disjoint` 还减少了样本量，因此图中差异无法单独归因于采样点共享。
+不同方法会改变训练样本，`disjoint` 还减少了样本量，因此图中差异无法单独归因于采样点共享。在本数据上，允许重叠的 `random` 与带时间隔离的 `blocked` 对二分类随机森林给出了完全相同的 260 个逐窗口预测。这说明允许重叠没有抬高本次二分类结果，但不能据此推断重叠窗口在其他数据上也不会造成泄漏。
+
+### 留出整段录音
+
+为了检查模型是否能迁移到一段未参与训练的录音，补充了按录音留出的随机森林评估。由于空房间只有一段录音，若将它留作测试，训练集将完全没有“无人”样本，因此无法进行完整的五折 leave-one-recording-out。这里只依次留出四段“有人”录音；二分类结果只能解释为**新有人录音的召回率**，不能解释为新环境下的完整准确率或特异度。
+
+| 特征 | 四段有人录音的合并召回率 | 远离收发连线静坐召回率 | 留出录音的活动三分类准确率 |
+| --- | ---: | ---: | ---: |
+| 全部 12 维 | 77.9% | 11.5% | 33.2% |
+| 只用均值 | 73.6% | 0.0% | 31.2% |
+| 去掉均值 | 99.5% | 100.0% | 15.9% |
+
+“去掉均值”的二分类召回率很高并不表示模型更好：这些测试集全部是“有人”，模型几乎始终预测“有人”即可取得高分，却没有新的空房间可用于检查误报。更有信息量的是活动分类从录音内 `blocked` 的 75.4% 降至留出录音的 33.2%，且完整特征在远离收发连线的静坐录音上仅识别出 6/52 个窗口。这表明当前结果主要描述同一次录音内部的区分能力，尚不能支持跨录音、跨房间泛化。
 
 ## 结果与错误分析
 
@@ -71,7 +83,9 @@ This undergraduate course project explores indoor occupancy and activity recogni
 
 ![三分类特征消融与逐场景预测](results/activity.png)
 
-三分类中，完整特征正确分类了 260 个窗口中的 196 个。仅使用均值时正确分类 192 个，去除均值后为 125 个。模型在这批记录上明显依赖平均信号强度。
+二分类中，只使用均值便取得 86.2% 准确率，保留了完整 12 维特征 87.3% 准确率的 98.7%；去除均值后准确率为 80.0%，平衡准确率为 50.0%，与始终预测“有人”的多数类基线完全相同。因此，在这批录音内，这个检测器本质上主要利用绝对信号强度，而没有从 RSSI 波动特征中获得可见的二分类增益。
+
+三分类中，完整特征正确分类了 260 个窗口中的 196 个。仅使用均值时正确分类 192 个，去除均值后为 125 个。模型在这批记录上同样明显依赖平均信号强度。
 
 远离收发连线静坐时，52 个窗口中只有 20 个被正确分类，另外 32 个被判为空房间，占全部 64 个三分类错误的一半。
 
@@ -79,7 +93,7 @@ This undergraduate course project explores indoor occupancy and activity recogni
 
 ## 局限
 
-每种场景只有一次采集，场景标签与记录本身的差异混杂。评估反映同一批记录内不同时间段的表现，跨日期、跨房间和新参与者条件下的效果仍待验证。
+每种场景只有一次采集，场景标签与记录本身的差异混杂。留出录音实验显示活动三分类准确率降至 33.2%，但由于空房间只有一次采集，本设计无法测试对新空房间的泛化，也无法区分均值差异究竟来自人体遮挡还是录音之间的设备位置、干扰或其他 session 漂移。跨日期、跨房间和新参与者条件下的效果仍待验证。
 
 相邻测试窗口之间仍有相关性，260 个窗口不能视为 260 次独立采集。整秒时间戳也限制了对采样间隔的精确分析。静坐检测、特别是远离收发连线的静坐检测，是当前实验中的主要短板。
 
@@ -95,10 +109,11 @@ python -m src.plot
 python -m src.plot_overview
 ```
 
-分析直接读取已归档数据。`src.evaluate` 会重新生成两个 CSV，绘图命令会重新生成图片。
+分析直接读取已归档数据。`src.evaluate` 会重新生成三个 CSV，绘图命令会重新生成图片。
 
 - [汇总指标](results/metrics.csv)包含任务、划分方式、模型、特征组合及评价指标。
 - [逐窗口预测](results/predictions.csv)包含场景、折编号、窗口起点、真实标签和预测标签。
+- [留出录音结果](results/recording_holdout.csv)包含四段合法的有人录音留出折、各折预测分布及合并结果。
 - [采集脚本](scripts/collect_rssi.ps1)沿用原项目的 Windows `netsh` 轮询方式。整理版通过了语法检查，尚未进行新的硬件采集验证。
 
 ## 目录
